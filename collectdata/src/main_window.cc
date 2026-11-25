@@ -101,18 +101,18 @@ namespace
 
 		time_t last = start_at;
 
+		// both curves use the same timestamps, so the x samples are collected once
+		std::vector<double> x;
+
 		for( const DataRecord & rec : entries )
 		{
 			if( rec.timestamp < start_at ) {
 				continue;
 			}
 
-			double x = static_cast<double>( rec.timestamp - start_at ) / seconds_per_unit;
+			x.push_back( static_cast<double>( rec.timestamp - start_at ) / seconds_per_unit );
 
-			outside.x.push_back( x );
 			outside.y.push_back( rec.degrees_outside );
-
-			inside.x.push_back( x );
 			inside.y.push_back( rec.degrees_inside );
 
 			last = std::max( last, rec.timestamp );
@@ -120,7 +120,7 @@ namespace
 
 		std::string caption = title;
 
-		if( !outside.x.empty() ) {
+		if( !x.empty() ) {
 			caption += "\n" + formatDateTime( start_at ) + " - " + formatDateTime( last );
 		} else {
 			caption += "\nno data";
@@ -128,7 +128,7 @@ namespace
 
 		plot->setTimeBase( start_at, seconds_per_unit, unit );
 		plot->setCaption( caption.c_str() );
-		plot->setSeries( { outside, inside } );
+		plot->setSeries( x, { outside, inside } );
 	}
 }
 

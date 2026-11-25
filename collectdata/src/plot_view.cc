@@ -52,9 +52,11 @@ void PlotView::create()
 
 void PlotView::removeCurves()
 {
-	// FXCurve owns its FXData objects, clearCurves() deletes the curves
+	// the curves and their y channels are owned by the plot, clearCurves()
+	// deletes the curves; the shared x channel is dropped here
 	clearCurves();
 	curves.clear();
+	xdata.reset();
 }
 
 void PlotView::setTimeBase( time_t base, double seconds_per_unit, const std::string & unit )
@@ -63,15 +65,66 @@ void PlotView::setTimeBase( time_t base, double seconds_per_unit, const std::str
 	seconds_per_x = (seconds_per_unit > 0.0) ? seconds_per_unit : 3600.0;
 	time_unit = unit;
 
-	FXString label = FXString::value( "Time [%s]", unit.c_str() );
+	// the x numbers are real dates and times, the axis only carries the x value
+	FXAxis * xlo = getAxis( XLO );
+	FXAxis * xhi = getAxis( XHI );
 
-	getAxis( XLO )->setLabel( label );
-	getAxis( XHI )->setLabel( label );
+	xlo->setNumberFormat( axisTimeFormat, this );
+	xhi->setNumberFormat( axisTimeFormat, this );
+
+	xlo->setLabel( "Time" );
+	xhi->setLabel( "Time" );
+
 	getAxis( YLO )->setLabel( "°C" );
 	getAxis( YHI )->setLabel( "°C" );
 }
 
-void PlotView::setSeries( const std::vector<PlotSeries> & series )
+FXString PlotView::axisTimeFormat( FXdouble value, FXdouble spacing, void * context )
+{
+	const PlotView * plot = static_cast<const PlotView*>(context);
+
+	if( plot == nullptr ) {
+		return FXString::value( "%g", value );
+	}
+
+	return plot->axisTimeLabel( value, spacing );
+}
+
+FXString PlotView::axisTimeLabel( FXdouble value, FXdouble spacing ) const
+{
+	time_t stamp = static_cast<time_t>( Math::lrint( static_cast<FXdouble>(time_base) + value * seconds_per_x ) );
+
+	struct tm tmv;
+
+	if( localtime_r( &stamp, &tmv ) == nullptr ) {
+		return FXString::value( "%g", value );
+	}
+
+	// seconds between two numbers and length of the visible range
+	FXdouble step = spacing * seconds_per_x;
+
+	FXAxis * xaxis = getAxis( XLO );
+	FXdouble span = (xaxis->getAxisRangeMax() - xaxis->getAxisRangeMin()) * seconds_per_x;
+
+	const char * format;
+
+	if( span <= 600.0 ) {
+		format = "%H:%M:%S";
+	} else if( span <= 2*24*60*60 ) {
+		format = "%H:%M";
+	} else if( span <= 60*24*60*60 && step < 24*60*60 ) {
+		format = "%d.%m. %H:%M";
+	} else {
+		format = "%d.%m.";
+	}
+
+	char buffer[100];
+	strftime( buffer, sizeof(buffer), format, &tmv );
+
+	return buffer;
+}
+
+void PlotView::setSeries( const std::vector<double> & x, const std::vector<PlotSeries> & series )
 {
 	// keep the curves (and their visibility) if the number of series is unchanged
 	if( curves.size() != series.size() ) {
@@ -79,13 +132,20 @@ void PlotView::setSeries( const std::vector<PlotSeries> & series )
 
 		for( size_t i = 0; i < series.size(); i++ ) {
 			CurveData cd;
-			cd.xdata = new FXData();
-			cd.ydata = new FXData();
+			cd.ydata = std::make_shared<FXData>();
 			cd.curve = new FXCurve( this, series[i].label.c_str() );
 			appendCurve( cd.curve );
 			curves.push_back( cd );
 		}
 	}
+
+	// all curves share one x channel; FXData::assign() copies the block and
+	// recomputes the cached range in one go
+	if( !xdata ) {
+		xdata = std::make_shared<FXData>();
+	}
+
+	xdata->assign( x.data(), static_cast<FXint>(x.size()) );
 
 	FXColor background = getChartStyle().forecolor;
 
@@ -104,22 +164,13 @@ void PlotView::setSeries( const std::vector<PlotSeries> & series )
 		ls.style = LINESTYLE_SOLID;
 		cd.curve->setLineStyle( ls );
 
-		cd.xdata->clear();
-		cd.ydata->clear();
-
-		size_t count = std::min( s.x.size(), s.y.size() );
-
-		if( count > 0 ) {
-			cd.xdata->reserve( static_cast<FXint>(count) );
-			cd.ydata->reserve( static_cast<FXint>(count) );
-
-			for( size_t j = 0; j < count; j++ ) {
-				cd.xdata->append( s.x[j] );
-				cd.ydata->append( s.y[j] );
-			}
+		if( !cd.ydata ) {
+			cd.ydata = std::make_shared<FXData>();
 		}
 
-		cd.curve->setXData( cd.xdata );
+		cd.ydata->assign( s.y.data(), static_cast<FXint>(s.y.size()) );
+
+		cd.curve->setXData( xdata );
 		cd.curve->setYData( cd.ydata );
 	}
 
@@ -218,31 +269,31 @@ void PlotView::drawCursor( FXDC & dc, const FXRectangle & area ) const
 
 	texty += textheight + 3;
 
+	if( !xdata || xdata->no() <= 0 ) {
+		return;
+	}
+
 	for( const CurveData & cd : curves ) {
-		if( !cd.curve->isVisible() ) {
+		if( !cd.curve->isVisible() || !cd.ydata || cd.ydata->no() <= 0 ) {
 			continue;
 		}
 
-		FXData * xs = cd.curve->getXData();
-		FXData * ys = cd.curve->getYData();
+		const FXData & xs = *xdata;
+		const FXData & ys = *cd.ydata;
 
-		if( xs == nullptr || ys == nullptr || xs->no() <= 0 || ys->no() <= 0 ) {
-			continue;
-		}
-
-		FXint index = xs->findIndexAt( xvalue );
+		FXint index = xs.findIndexAt( xvalue );
 
 		if( index < 0 ) {
 			continue;
 		}
 
-		FXdouble samplex = xs->get( index );
-		FXdouble sampley = ys->get( index );
+		FXdouble samplex = xs.get( index );
+		FXdouble sampley = ys.get( index );
 
 		// interpolate between the neighbouring samples
-		if( index + 1 < FXMIN( xs->no(), ys->no() ) ) {
-			FXdouble nextx = xs->get( index + 1 );
-			FXdouble nexty = ys->get( index + 1 );
+		if( index + 1 < FXMIN( xs.no(), ys.no() ) ) {
+			FXdouble nextx = xs.get( index + 1 );
+			FXdouble nexty = ys.get( index + 1 );
 
 			if( nextx > samplex && xvalue >= samplex && xvalue <= nextx ) {
 				sampley += (nexty - sampley) * (xvalue - samplex) / (nextx - samplex);
