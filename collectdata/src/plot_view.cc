@@ -157,10 +157,10 @@ void PlotView::setSeries( const std::vector<double> & x, const std::vector<PlotS
 
 		LineStyle ls;
 		ls.color = readableColor( s.color, background );
-		// FX2DPlot draws the curves with FXDC::setAntialias(true); the FOX
-		// rasterizer only antialiases solid lines up to one pixel wide, so a
-		// thicker line would be drawn aliased (wideLine).
-		ls.weight = 1;
+		// Two pixels, so the curves stand out against the grid. The FOX
+		// rasterizer only antialiases solid lines up to one pixel wide
+		// (FXRaster::aaLine()), wider strokes go through wideLine().
+		ls.weight = 2;
 		ls.style = LINESTYLE_SOLID;
 		cd.curve->setLineStyle( ls );
 
