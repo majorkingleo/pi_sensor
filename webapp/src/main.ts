@@ -37,14 +37,13 @@ const DAY_SECONDS = 86_400;
 /**
  * Resolution for the range the user is currently looking at.
  *
- * The presets pick a bucket for their full window, but zooming in has to bring
- * more detail: the chart only draws what is loaded, so the dashboard asks the
- * API for a finer bucket once the visible span gets small enough. The limits
- * keep the point count in the low thousands.
+ * Same limits as the presets: 5 minutes up to two weeks, one hour up to a bit
+ * over a year, one day beyond that. The chart only draws what is loaded, so
+ * zooming in asks the API for a finer bucket once the span gets small enough.
  */
 function bucketForSpan(spanSeconds: number): Bucket {
-  if (spanSeconds <= 3 * DAY_SECONDS) return '5m';
-  if (spanSeconds <= 60 * DAY_SECONDS) return '1h';
+  if (spanSeconds <= 14 * DAY_SECONDS) return '5m';
+  if (spanSeconds <= 420 * DAY_SECONDS) return '1h';
   return '1d';
 }
 

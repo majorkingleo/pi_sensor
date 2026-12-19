@@ -16,6 +16,12 @@ export const YEAR_PRESET_PREFIX = 'year-';
 /** Preset shown on first load (and after a reset of the stored choice). */
 export const DEFAULT_PRESET_ID = '14d';
 
+/**
+ * Presets. The bucket is the finest resolution whose point count still stays
+ * reasonable for the window: 5 minutes up to two weeks (~4.000 points), one
+ * hour up to a year (~8.800), one day beyond that (~2.000 for the whole
+ * history). Zooming in refines further, see bucketForSpan() in main.ts.
+ */
 export const PRESETS: readonly Preset[] = [
   {
     id: '24h',
@@ -28,14 +34,14 @@ export const PRESETS: readonly Preset[] = [
     id: '7d',
     label: '7 Tage',
     range: { kind: 'hours', hours: 24 * 7 },
-    bucket: '1h',
+    bucket: '5m',
     fields: ['temp_inside', 'temp_outside'],
   },
   {
     id: '14d',
     label: '14 Tage',
     range: { kind: 'hours', hours: 24 * 14 },
-    bucket: '1h',
+    bucket: '5m',
     fields: ['temp_inside', 'temp_outside'],
   },
   {
@@ -49,14 +55,14 @@ export const PRESETS: readonly Preset[] = [
     id: '90d',
     label: '90 Tage',
     range: { kind: 'hours', hours: 24 * 90 },
-    bucket: '1d',
+    bucket: '1h',
     fields: ['temp_inside', 'temp_outside'],
   },
   {
     id: 'current-year',
     label: 'Aktuelles Jahr',
     range: { kind: 'currentYear' },
-    bucket: '1d',
+    bucket: '1h',
     fields: ['temp_inside', 'temp_outside'],
   },
   {
@@ -74,7 +80,7 @@ export function yearPreset(year: number): Preset {
     id: `${YEAR_PRESET_PREFIX}${year}`,
     label: `Jahr ${year}`,
     range: { kind: 'year', year },
-    bucket: '1d',
+    bucket: '1h',
     fields: ['temp_inside', 'temp_outside'],
   };
 }

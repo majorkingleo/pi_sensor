@@ -420,16 +420,16 @@ export interface Preset {
 
 Vorgeschlagene Presets (Buttons über dem Diagramm):
 
-| Preset | Zeitraum | Bucket | Reihen |
-|--------|----------|--------|--------|
-| 24 h | letzte 24 h | `5m` | Temperatur + Luftfeuchte |
-| 7 Tage | letzte 7 Tage | `1h` | Temperatur |
-| 14 Tage (Default) | letzte 14 Tage | `1h` | Temperatur |
-| 30 Tage | letzte 30 Tage | `1h` | Temperatur |
-| 90 Tage | letzte 90 Tage | `1d` | Temperatur |
-| Aktuelles Jahr | 01.01. des laufenden Jahres … jetzt | `1d` | Temperatur |
-| Jahr JJJJ (Dropdown) | 01.01. … 31.12. des Jahres | `1d` | Temperatur |
-| Alles | kompletter Bestand | `1d` | Temperatur |
+| Preset | Zeitraum | Bucket | Punkte | Reihen |
+|--------|----------|--------|--------|--------|
+| 24 h | letzte 24 h | `5m` | ~288 | Temperatur + Luftfeuchte |
+| 7 Tage | letzte 7 Tage | `5m` | ~2.000 | Temperatur |
+| 14 Tage (Default) | letzte 14 Tage | `5m` | ~4.000 | Temperatur |
+| 30 Tage | letzte 30 Tage | `1h` | ~720 | Temperatur |
+| 90 Tage | letzte 90 Tage | `1h` | ~2.160 | Temperatur |
+| Aktuelles Jahr | 01.01. des laufenden Jahres … jetzt | `1h` | ~7.400 | Temperatur |
+| Jahr JJJJ (Dropdown) | 01.01. … 31.12. des Jahres | `1h` | ~8.760 | Temperatur |
+| Alles | kompletter Bestand | `1d` | ~2.060 | Temperatur |
 
 **Nachladen beim Zoomen:** Der Chart zoomt nur, was geladen ist. Sobald die
 Geste ruht (350 ms), wählt das Frontend anhand der sichtbaren Spanne eine
@@ -438,9 +438,14 @@ Wischen sofort bleibt):
 
 | sichtbare Spanne | Bucket | Punkte (max) |
 |------------------|--------|--------------|
-| ≤ 3 Tage | `5m` | ~864 |
-| ≤ 60 Tage | `1h` | ~1.440 |
+| ≤ 14 Tage | `5m` | ~4.000 |
+| ≤ 420 Tage | `1h` | ~10.000 |
 | darüber | `1d` | Bestand |
+
+Die Ladegröße liegt damit bei 80 kB (30 Tage) bis ~940 kB (ein Jahr in
+Stundenteilung); ohne `mod_deflate` im Apache ist das die unkomprimierte
+JSON-Größe. „Alles" bleibt bei Tageswerten (5,7 Jahre wären in Stundenteilung
+~49.000 Punkte / 5,4 MB).
 
 Die geladene Antwort wird pro Bucket zwischengespeichert, Zoom-Auflösung und
 -schritt bleiben erhalten (`from`/`to` statt `hours`). Doppelklick/Doppel-Tipp
