@@ -65,6 +65,15 @@ Beim Testen gefundene und behobene Punkte:
 7. **Überlappende Achsenbeschriftung** auf schmalen Displays („Jan. 2024Apr. 2024…"):
    die deutschen Labels sind breiter als die, für die uPlot den Tick-Abstand
    wählt. Die `values`-Funktion dünnt die Labels jetzt per `foundSpace` aus.
+8. **Datumsangaben ohne Uhrzeit wurden mit der aktuellen Uhrzeit geparst**
+   (2. Runde): `DateTimeImmutable::createFromFormat('Y-m-d H:i:s', '2025-07-15')`
+   füllt die fehlende Uhrzeit still aus der Systemuhr und meldet keine Warning –
+   `from=2025-07-15` wurde so zu `2025-07-15 16:26:54`. Der erste Tag jedes
+   Jahres-Presets war dadurch ein Teil-Tagesmittel (01.01.2025: −0,38 °C statt
+   −0,09 °C). `parse_datetime_param()` prüft jetzt zuerst die reine Datumsform,
+   validiert per Round-Trip (fängt auch `2026-02-31` ab) und setzt `from` auf
+   00:00:00 bzw. `to` auf 23:59:59.
+
 
 ---
 
@@ -308,7 +317,9 @@ Antwort: die 12 Werte plus `hours`.
 
 Parameter:
 
-- `from` / `to`: `YYYY-MM-DD` (optional; Default `to = heute`, `from = to - 14 Tage`)
+- `from` / `to`: `YYYY-MM-DD` oder `YYYY-MM-DD HH:MM:SS` (optional; ohne Angabe
+  gilt der komplette Bestand). Ein reines Datum bedeutet bei `from` den
+  Tagesbeginn (00:00:00) und bei `to` das Tagesende (23:59:59).
 - `fields`: kommaseparierte Teilmenge von `temp_inside,hum_inside,temp_outside,hum_outside`
 - `bucket`: `5m` (Rohdaten) | `1h` | `1d`
 

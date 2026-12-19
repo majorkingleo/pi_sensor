@@ -12,8 +12,8 @@ declare(strict_types=1);
  *           (default: temp_inside,temp_outside)
  *   bucket  5m | 1h | 1d  (default: 1h)
  *   hours   window size in hours, counted back from now (optional)
- *   from    YYYY-MM-DD or YYYY-MM-DD HH:MM:SS (optional)
- *   to      YYYY-MM-DD or YYYY-MM-DD HH:MM:SS (optional)
+ *   from    YYYY-MM-DD (start of that day) or YYYY-MM-DD HH:MM:SS (optional)
+ *   to      YYYY-MM-DD (end of that day, 23:59:59) or YYYY-MM-DD HH:MM:SS (optional)
  *
  * Without any of hours/from/to the complete history is returned.
  *
@@ -36,8 +36,9 @@ if (isset($_GET['hours']) && $_GET['hours'] !== '') {
     $hours = query_int('hours', 24, 1, PI_SENSOR_MAX_HOURS);
 }
 
+// A bare date on "to" covers the whole day, not just the time of day.
 $from = parse_datetime_param('from');
-$to = parse_datetime_param('to');
+$to = parse_datetime_param('to', true);
 
 // A raw 5-minute resolution over the whole history is never wanted (and would
 // return tens of thousands of points): require an explicit window.

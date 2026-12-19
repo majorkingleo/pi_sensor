@@ -260,8 +260,41 @@ function query_fields(string $default): array
     return $fields;
 }
 
-/** Parse a "YYYY-MM-DD" or "YYYY-MM-DD HH:MM:SS" value into a DATETIME string. */
-function parse_datetime_param(string $name): ?string
+/**
+ * Parse a date/time string strictly. Returns null when the input does not match
+ * the format exactly.
+ *
+ * The round-trip comparison is what catches a rolled-over date such as
+ * "2026-02-31": createFromFormat() happily turns that into March 3rd with only
+ * a warning.
+ */
+function parse_datetime_strict(string $format, string $raw): ?DateTimeImmutable
+{
+    $date = DateTimeImmutable::createFromFormat($format, $raw);
+    if (!$date instanceof DateTimeImmutable) {
+        return null;
+    }
+
+    $errors = DateTimeImmutable::getLastErrors();
+    if (is_array($errors) && ($errors['warning_count'] > 0 || $errors['error_count'] > 0)) {
+        return null;
+    }
+
+    return $date->format($format) === $raw ? $date : null;
+}
+
+/**
+ * Parse the "from" / "to" query parameters into a DATETIME string.
+ *
+ * Accepted: "YYYY-MM-DD" or "YYYY-MM-DD HH:MM:SS".
+ *
+ * A bare date means the start of that day for "from" and the end of that day
+ * for "to" ($endOfDay). Do NOT rely on createFromFormat('Y-m-d H:i:s', ...)
+ * with a time-less input: PHP fills the missing time from the current clock and
+ * reports no warning, which silently turned every date-only "from" into
+ * "<date> <now>".
+ */
+function parse_datetime_param(string $name, bool $endOfDay = false): ?string
 {
     $raw = $_GET[$name] ?? null;
     if ($raw === null || $raw === '') {
@@ -271,17 +304,22 @@ function parse_datetime_param(string $name): ?string
         json_error("Parameter '{$name}' muss Text sein");
     }
 
-    foreach (['Y-m-d H:i:s', 'Y-m-d'] as $format) {
-        $date = DateTimeImmutable::createFromFormat($format, $raw);
-        if ($date instanceof DateTimeImmutable) {
-            $errors = DateTimeImmutable::getLastErrors();
-            if ($errors === false || ($errors['warning_count'] === 0 && $errors['error_count'] === 0)) {
-                return $date->format('Y-m-d H:i:s');
-            }
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $raw) === 1) {
+        $date = parse_datetime_strict('Y-m-d', $raw);
+        if ($date === null) {
+            json_error("Parameter '{$name}' ist kein gültiges Datum");
         }
+        return $date->format('Y-m-d') . ($endOfDay ? ' 23:59:59' : ' 00:00:00');
     }
 
-    json_error("Parameter '{$name}' muss ein Datum (YYYY-MM-DD) oder Datum/Uhrzeit sein");
+    $dateTime = parse_datetime_strict('Y-m-d H:i:s', $raw);
+    if ($dateTime !== null) {
+        return $dateTime->format('Y-m-d H:i:s');
+    }
+
+    json_error(
+        "Parameter '{$name}' muss ein Datum (YYYY-MM-DD) oder Datum/Uhrzeit (YYYY-MM-DD HH:MM:SS) sein"
+    );
 }
 
 // ---------------------------------------------------------------------------
