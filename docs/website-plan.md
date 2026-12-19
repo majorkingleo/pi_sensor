@@ -431,6 +431,23 @@ Vorgeschlagene Presets (Buttons über dem Diagramm):
 | Jahr JJJJ (Dropdown) | 01.01. … 31.12. des Jahres | `1d` | Temperatur |
 | Alles | kompletter Bestand | `1d` | Temperatur |
 
+**Nachladen beim Zoomen:** Der Chart zoomt nur, was geladen ist. Sobald die
+Geste ruht (350 ms), wählt das Frontend anhand der sichtbaren Spanne eine
+feinere Auflösung und lädt genau dieses Fenster nach (plus 50 % Rand, damit
+Wischen sofort bleibt):
+
+| sichtbare Spanne | Bucket | Punkte (max) |
+|------------------|--------|--------------|
+| ≤ 3 Tage | `5m` | ~864 |
+| ≤ 60 Tage | `1h` | ~1.440 |
+| darüber | `1d` | Bestand |
+
+Die geladene Antwort wird pro Bucket zwischengespeichert, Zoom-Auflösung und
+-schritt bleiben erhalten (`from`/`to` statt `hours`). Doppelklick/Doppel-Tipp
+lädt wieder das Preset selbst. Die Fußzeile markiert eine nachgeladene Ansicht
+mit „nachgeladen". Der 60-s-Refresh lädt bei einer verfeinerten Ansicht deren
+eigenes Fenster neu, statt kurz auf den groben Preset-Bucket zurückzufallen.
+
 Alle Presets mit `1h`/`1d` sind **reduziert** (`reduced: true`): sie werden als
 Fläche zwischen Tages-/Stundenminimum und -maximum gezeichnet, nicht als Linie
 durch einen Mittelwert. Nur das 24-h-Preset (`bucket: 5m`) ist eine normale Linie,

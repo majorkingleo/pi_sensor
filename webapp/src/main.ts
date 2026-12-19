@@ -12,9 +12,11 @@ import { seriesColor, TimeSeriesChart } from './chart';
 import { defaultPreset, PRESETS, presetForId, resolveRange, yearPreset } from './presets';
 import { ThemeController } from './theme';
 import type {
+  Bucket,
   CurrentResponse,
   Field,
   Preset,
+  SeriesPoint,
   SeriesResponse,
   StatsResponse,
   ThemeMode,
@@ -26,6 +28,43 @@ const PRESET_KEY = 'pi-sensor-preset';
 const COLLAPSED_KEY = 'pi-sensor-collapsed';
 const REFRESH_MS = 60_000;
 const STATS_HOURS = 24;
+
+/** How long the zoom has to rest before a finer resolution is requested. */
+const REFINE_DELAY_MS = 350;
+
+const DAY_SECONDS = 86_400;
+
+/**
+ * Resolution for the range the user is currently looking at.
+ *
+ * The presets pick a bucket for their full window, but zooming in has to bring
+ * more detail: the chart only draws what is loaded, so the dashboard asks the
+ * API for a finer bucket once the visible span gets small enough. The limits
+ * keep the point count in the low thousands.
+ */
+function bucketForSpan(spanSeconds: number): Bucket {
+  if (spanSeconds <= 3 * DAY_SECONDS) return '5m';
+  if (spanSeconds <= 60 * DAY_SECONDS) return '1h';
+  return '1d';
+}
+
+/** Format unix seconds as the naive local DATETIME the API expects. */
+function formatDbTimestamp(seconds: number): string {
+  const date = new Date(seconds * 1000);
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  );
+}
+
+/** Oldest and newest timestamp of a series response. */
+function boundsOf(points: readonly SeriesPoint[]): { min: number; max: number } | null {
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (!first || !last) return null;
+  return { min: first.t, max: last.t };
+}
 
 // ---------------------------------------------------------------------------
 // DOM helpers
@@ -353,6 +392,21 @@ class Dashboard {
   /** True when the chart currently shows buckets of several measurements. */
   private reduced = false;
 
+  /** Window the preset covers (clamps the refinement requests). */
+  private presetBounds: { min: number; max: number } | null = null;
+  /** Bucket and window of the data currently drawn. */
+  private loadedBucket: Bucket | null = null;
+  private loadedWindow: { min: number; max: number } | null = null;
+  /** Responses already fetched for the current preset, by bucket. */
+  private readonly viewCache = new Map<
+    Bucket,
+    { from: number; to: number; response: SeriesResponse }
+  >();
+  private refineTimer: number | null = null;
+  private refining = false;
+  /** Preset the cached views belong to. */
+  private loadedPresetId: string | null = null;
+
   private readonly ui = {
     status: byId<HTMLSpanElement>('status'),
     error: byId<HTMLParagraphElement>('error'),
@@ -374,6 +428,11 @@ class Dashboard {
     this.chart.onCursorChange = (point) => {
       this.cursorPoint = point;
       this.renderCursor();
+    };
+
+    this.chart.onViewChange = () => this.scheduleRefine();
+    this.chart.onResetZoom = () => {
+      void this.loadSeries(false).catch((error: unknown) => this.showError(error));
     };
 
     this.theme.onChange((dark) => {
@@ -565,7 +624,13 @@ class Dashboard {
       renderStats(this.ui.stats, stats, this.theme.isDark());
 
       // Same preset as before: a zoom the user made must survive the refresh.
-      await this.loadSeries(true);
+      // A refined view reloads its own window, otherwise the coarse preset
+      // bucket would replace it for a moment.
+      if (this.loadedBucket && this.loadedBucket !== this.preset.bucket) {
+        await this.refine(true);
+      } else {
+        await this.loadSeries(true);
+      }
 
       this.ui.status.textContent = `Stand ${new Date().toLocaleTimeString('de-AT', {
         hour: '2-digit',
@@ -587,7 +652,94 @@ class Dashboard {
       fields: this.preset.fields,
       bucket: this.preset.bucket,
     });
+
+    // A new preset starts from scratch: the cached finer resolutions belong to
+    // the previous view. A periodic refresh of the same preset keeps them.
+    if (this.loadedPresetId !== this.preset.id) {
+      this.viewCache.clear();
+      this.loadedPresetId = this.preset.id;
+    }
+    this.loadedBucket = response.bucket;
+    this.loadedWindow = boundsOf(response.points);
+    this.presetBounds = this.loadedWindow;
+
+    if (this.loadedWindow) {
+      this.viewCache.set(response.bucket, {
+        from: this.loadedWindow.min,
+        to: this.loadedWindow.max,
+        response,
+      });
+    }
+
     this.applySeries(response, keepZoom);
+
+    // A refresh keeps the zoom, so the finer resolution may have to be fetched
+    // again (the preset bucket just replaced it).
+    this.scheduleRefine();
+  }
+
+  // -- on demand refinement -------------------------------------------------
+
+  private scheduleRefine(): void {
+    if (this.refineTimer !== null) window.clearTimeout(this.refineTimer);
+    this.refineTimer = window.setTimeout(() => {
+      this.refineTimer = null;
+      void this.refine();
+    }, REFINE_DELAY_MS);
+  }
+
+  /**
+   * Load a resolution that fits the range the user zoomed into.
+   *
+   * The chart can only zoom what is loaded, so a year fetched as daily buckets
+   * stays coarse when zoomed into a week. Once the gesture has settled, the
+   * visible span picks the bucket and the visible window (plus a margin so
+   * panning stays instant) is fetched - but only when the data on screen is
+   * coarser or does not cover the range.
+   */
+  private async refine(force = false): Promise<void> {
+    if (this.refining || !this.presetBounds) return;
+
+    const view = this.chart.getViewRange();
+    if (!view) return;
+
+    const span = view.max - view.min;
+    const bucket = bucketForSpan(span);
+
+    const loaded = this.loadedWindow;
+    const covered = loaded !== null && loaded.min <= view.min && loaded.max >= view.max;
+    if (!force && bucket === this.loadedBucket && covered) return;
+
+    const margin = span * 0.5;
+    const from = Math.max(this.presetBounds.min, Math.floor(view.min - margin));
+    const to = Math.min(this.presetBounds.max, Math.ceil(view.max + margin));
+
+    const cached = this.viewCache.get(bucket);
+    if (!force && cached && cached.from <= from && cached.to >= to) {
+      this.loadedBucket = bucket;
+      this.loadedWindow = { min: cached.from, max: cached.to };
+      this.applySeries(cached.response, true);
+      return;
+    }
+
+    this.refining = true;
+    try {
+      const response = await fetchSeries({
+        from: formatDbTimestamp(from),
+        to: formatDbTimestamp(to),
+        fields: this.preset.fields,
+        bucket,
+      });
+
+      this.viewCache.set(bucket, { from, to, response });
+      this.loadedBucket = bucket;
+      this.loadedWindow = { min: from, max: to };
+      this.applySeries(response, true);
+    } catch (error) {
+      this.showError(error);
+    } finally {
+      this.refining = false;
+    }
   }
 
   private applySeries(response: SeriesResponse, keepZoom: boolean): void {
@@ -609,9 +761,13 @@ class Dashboard {
     const last = response.points[response.points.length - 1];
     const range = first && last ? `${formatEpoch(first.t)} – ${formatEpoch(last.t)}` : 'keine Daten';
 
+    const resolution = response.reduced
+      ? `Min–Max je ${bucketLabel(response.bucket)}`
+      : `Auflösung ${bucketLabel(response.bucket)}`;
+    const refined = response.bucket !== this.preset.bucket ? ' · nachgeladen' : '';
+
     this.ui.footer.textContent =
-      `${this.preset.label} · ${response.points.length} Punkte · ` +
-      `${response.reduced ? 'Min–Max je' : 'Auflösung'} ${bucketLabel(response.bucket)} · ${range}`;
+      `${this.preset.label} · ${response.points.length} Punkte · ${resolution}${refined} · ${range}`;
   }
 
   private showError(error: unknown): void {

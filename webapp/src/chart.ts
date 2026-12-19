@@ -165,6 +165,10 @@ function formatTick(seconds: number, increment: number, span: number): string {
 export class TimeSeriesChart {
   /** Called with the point under the cursor, or null when the cursor leaves. */
   onCursorChange: ((point: CursorPoint | null) => void) | null = null;
+  /** Called whenever the visible x window changes (zoom, pan, reset). */
+  onViewChange: (() => void) | null = null;
+  /** Called when the user asks to see everything again (double click / tap). */
+  onResetZoom: (() => void) | null = null;
 
   private plot: uPlot | null = null;
   private fields: Field[] = [];
@@ -230,11 +234,9 @@ export class TimeSeriesChart {
 
     const plot = this.plot;
 
-    // Ask about the zoom *before* this.bounds is replaced by the new window.
-    const previousScale =
-      keepZoom && plot && this.scaleIsZoomed(plot)
-        ? { min: plot.scales.x?.min ?? 0, max: plot.scales.x?.max ?? 0 }
-        : null;
+    // Ask for the current window *before* this.bounds is replaced by the new
+    // one; a refinement or a refresh must not throw the zoom away.
+    const previousScale = keepZoom && plot ? this.getViewRange() : null;
 
     this.fields = [...fields];
     this.bucket = bucket;
@@ -245,14 +247,12 @@ export class TimeSeriesChart {
     if (!preserveCursor) this.lastCursorIndex = null;
 
     if (structureChanged || !plot) {
-      this.build(false);
+      this.build(previousScale);
       return;
     }
 
     plot.setData(this.alignedData(), true);
-    if (previousScale && previousScale.max > previousScale.min) {
-      plot.setScale('x', previousScale);
-    }
+    if (previousScale) plot.setScale('x', previousScale);
 
     // Keep the readout on the same point across a periodic refresh.
     this.restoreCursor();
@@ -263,11 +263,27 @@ export class TimeSeriesChart {
     if (dark === this.dark) return;
     this.dark = dark;
     // Only a palette change: the visible window must stay exactly where it is.
-    this.build(true);
+    this.build(this.getViewRange());
   }
 
-  /** Restore the full data range after the user zoomed in. */
+  /** The visible x window in unix seconds, or null while nothing is loaded. */
+  getViewRange(): { min: number; max: number } | null {
+    const u = this.plot;
+    const min = u?.scales.x?.min;
+    const max = u?.scales.x?.max;
+    if (min == null || max == null || max <= min) return null;
+    return { min, max };
+  }
+
+  /** Restore the full range after the user zoomed in. */
   resetZoom(): void {
+    // The dashboard reloads the preset, which also fetches the coarser
+    // resolution back; without a handler just reset to the loaded data.
+    if (this.onResetZoom) {
+      this.onResetZoom();
+      return;
+    }
+
     const u = this.plot;
     if (!u || !this.bounds) return;
     u.setScale('x', { ...this.bounds });
@@ -325,15 +341,8 @@ export class TimeSeriesChart {
     this.setCursorIndex(this.lastCursorIndex);
   }
 
-  private build(keepScale: boolean): void {
+  private build(previousScale: { min: number; max: number } | null): void {
     const previous = this.plot;
-
-    // uPlot cannot change the series/axis layout in place, so a preset or theme
-    // change rebuilds the instance. Only a theme change may carry the zoom over.
-    const previousScale =
-      keepScale && previous && this.scaleIsZoomed(previous)
-        ? { min: previous.scales.x?.min ?? 0, max: previous.scales.x?.max ?? 0 }
-        : null;
 
     previous?.destroy();
     this.plot = null;
@@ -457,6 +466,13 @@ export class TimeSeriesChart {
         draw: hasTemp ? [this.drawZeroLine] : [],
         // uPlot re-evaluates the hovered index on every cursor move; `idx` is
         // null once the pointer leaves the plot area.
+        // Every zoom, pan and reset ends up here; the dashboard uses it to load
+        // a finer resolution for the range the user is looking at.
+        setScale: [
+          (_u, scaleKey) => {
+            if (scaleKey === 'x') this.onViewChange?.();
+          },
+        ],
         setCursor: [
           (u) => {
             // Only a hovered index is taken over. uPlot reports "nothing hovered"
@@ -488,18 +504,10 @@ export class TimeSeriesChart {
     // Restore the readout for the point that was hovered before the rebuild.
     this.restoreCursor();
 
-    // Keep the current window when only the theme changed.
+    // Restore the window the user was looking at (theme change, refinement).
     if (previousScale && previousScale.max > previousScale.min) {
       plot.setScale('x', previousScale);
     }
-  }
-
-  private scaleIsZoomed(u: uPlot): boolean {
-    if (!this.bounds) return false;
-    const min = u.scales.x?.min;
-    const max = u.scales.x?.max;
-    if (min == null || max == null) return false;
-    return Math.abs(min - this.bounds.min) > 1 || Math.abs(max - this.bounds.max) > 1;
   }
 
   private attachInteractions(u: uPlot): void {
