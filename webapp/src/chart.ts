@@ -12,7 +12,7 @@
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 
-import type { Bucket, Field } from './types';
+import type { Bucket, Field, SeriesPoint } from './types';
 import { fieldMeta } from './types';
 
 interface Palette {
@@ -52,13 +52,33 @@ const PALETTES: Record<'light' | 'dark', Palette> = {
   },
 };
 
+/** Lowest and highest value of one field in a bucket. */
+export interface CursorValue {
+  min: number | null;
+  max: number | null;
+}
+
 /** One data point under the mouse cursor. */
 export interface CursorPoint {
   /** Index inside the loaded data set. */
   index: number;
   /** Unix timestamp (seconds) of the point. */
   t: number;
-  values: Partial<Record<Field, number | null>>;
+  values: Partial<Record<Field, CursorValue>>;
+}
+
+/**
+ * Turn a "#rrggbb" palette colour into an rgba() string. Band fills and the
+ * band edges need transparency, the palette only stores opaque colours.
+ */
+function withAlpha(hex: string, alpha: number): string {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!match?.[1]) return hex;
+  const value = Number.parseInt(match[1], 16);
+  const r = (value >> 16) & 0xff;
+  const g = (value >> 8) & 0xff;
+  const b = value & 0xff;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 /** Line colour of a measure column, for the chart and the HTML legend. */
@@ -97,23 +117,22 @@ const DAY = 86400;
 const AXIS_GLYPH_WIDTH = 6.5;
 
 /**
- * Format one x axis tick.
+ * Format one x axis tick, driven by the tick distance and the visible span.
  *
- * The choice depends on both the distance between ticks and the visible span:
- * a date-only label repeats itself as soon as the ticks are closer than a day
- * (a wide screen over 14 days gets a tick every 12 hours), so those ticks get
- * the date *and* the time. Wide windows (a year or more) switch to
- * "month + year", otherwise two ticks from different years would look alike.
+ * A date-only label repeats itself as soon as the ticks are closer than a day
+ * (a wide screen over 14 days gets a tick every 12 hours), so those ticks carry
+ * the date *and* the time. "month + year" is only used from a month upwards:
+ * uPlot aligns such ticks to the first of the month, while a 15 day tick would
+ * produce "Jän. 2025" twice in a row.
  */
-function formatTick(seconds: number, increment: number, wideSpan: boolean, span: number): string {
+function formatTick(seconds: number, increment: number, span: number): string {
   const date = new Date(seconds * 1000);
   if (increment < 60) return TICK_FORMATS.seconds.format(date);
   // Zoomed into a single day: the time alone is unambiguous.
   if (span <= 1.2 * DAY) return TICK_FORMATS.time.format(date);
-  if (wideSpan && increment >= 12 * 3600) return TICK_FORMATS.month.format(date);
-  if (increment < DAY) return TICK_FORMATS.dayTime.format(date);
-  if (increment < 45 * DAY) return TICK_FORMATS.day.format(date);
-  return TICK_FORMATS.month.format(date);
+  if (increment >= 28 * DAY) return TICK_FORMATS.month.format(date);
+  if (increment >= DAY) return TICK_FORMATS.day.format(date);
+  return TICK_FORMATS.dayTime.format(date);
 }
 
 export class TimeSeriesChart {
@@ -123,9 +142,12 @@ export class TimeSeriesChart {
   private plot: uPlot | null = null;
   private fields: Field[] = [];
   private xs: number[] = [];
-  private columns: Array<Array<number | null>> = [];
+  /** Per field the lower and the upper edge of the drawn band. */
+  private columns: Array<{ min: Array<number | null>; max: Array<number | null> }> = [];
   private dark = true;
   private bucket: Bucket = '1h';
+  /** True when several raw measurements were folded into one bucket. */
+  private reduced = false;
   private bounds: { min: number; max: number } | null = null;
   /** Last hovered index, kept so a rebuild or refresh can restore the readout. */
   private lastCursorIndex: number | null = null;
@@ -145,19 +167,24 @@ export class TimeSeriesChart {
    * a zoom the user made should survive.
    */
   setData(
-    points: Array<{ t: number } & Partial<Record<Field, number | null>>>,
+    points: SeriesPoint[],
     fields: Field[],
     bucket: Bucket,
+    reduced: boolean,
     keepZoom = false,
   ): void {
     const structureChanged =
       this.plot === null ||
       fields.length !== this.fields.length ||
       fields.some((f, i) => f !== this.fields[i]) ||
-      bucket !== this.bucket;
+      bucket !== this.bucket ||
+      reduced !== this.reduced;
 
     const xs = points.map((point) => point.t);
-    const columns = fields.map((field) => points.map((point) => point[field] ?? null));
+    const columns = fields.map((field) => ({
+      min: points.map((point) => point[`${field}_min`] ?? null),
+      max: points.map((point) => point[`${field}_max`] ?? null),
+    }));
 
     const first = xs[0];
     const last = xs[xs.length - 1];
@@ -178,6 +205,7 @@ export class TimeSeriesChart {
 
     this.fields = [...fields];
     this.bucket = bucket;
+    this.reduced = reduced;
     this.xs = xs;
     this.columns = columns;
     this.bounds = bounds;
@@ -221,7 +249,19 @@ export class TimeSeriesChart {
   // -- internals ------------------------------------------------------------
 
   private alignedData(): uPlot.AlignedData {
-    return [this.xs, ...this.columns];
+    const data: Array<number[] | Array<number | null>> = [this.xs];
+
+    for (const column of this.columns) {
+      if (this.reduced) {
+        // Two series per field: upper edge first, then the lower one. The band
+        // declared in build() fills the area between them.
+        data.push(column.max, column.min);
+      } else {
+        data.push(column.max);
+      }
+    }
+
+    return data as uPlot.AlignedData;
   }
 
   /** Read one point out of the loaded data set. */
@@ -229,9 +269,13 @@ export class TimeSeriesChart {
     const t = this.xs[index];
     if (t === undefined) return null;
 
-    const values: Partial<Record<Field, number | null>> = {};
+    const values: Partial<Record<Field, CursorValue>> = {};
     this.fields.forEach((field, columnIndex) => {
-      values[field] = this.columns[columnIndex]?.[index] ?? null;
+      const column = this.columns[columnIndex];
+      values[field] = {
+        min: column?.min[index] ?? null,
+        max: column?.max[index] ?? null,
+      };
     });
 
     return { index, t, values };
@@ -262,19 +306,55 @@ export class TimeSeriesChart {
 
     const palette = PALETTES[this.dark ? 'dark' : 'light'];
     const series: uPlot.Series[] = [{}];
+    const bands: uPlot.Band[] = [];
 
     for (const field of this.fields) {
       const meta = fieldMeta(field);
+      const color = palette[field];
+      const label = meta.unit ? `${meta.label} [${meta.unit}]` : meta.label;
+      const format = (_u: uPlot, v: number | null | undefined): string =>
+        v == null ? '–' : `${v.toFixed(meta.decimals)} ${meta.unit}`;
+
+      if (this.reduced) {
+        // Reduced buckets are drawn as an area between the lowest and the
+        // highest measurement of the bucket, not as a single mean value.
+        const upperIndex = series.length;
+        series.push({
+          label: `${label} max`,
+          stroke: withAlpha(color, 0.55),
+          width: 1,
+          scale: meta.axis,
+          points: { show: false },
+          value: format,
+        });
+
+        const lowerIndex = series.length;
+        series.push({
+          label: `${label} min`,
+          stroke: withAlpha(color, 0.55),
+          width: 1,
+          scale: meta.axis,
+          points: { show: false },
+          value: format,
+        });
+
+        bands.push({
+          series: [upperIndex, lowerIndex],
+          fill: withAlpha(color, 0.22),
+        });
+        continue;
+      }
+
       series.push({
-        label: meta.unit ? `${meta.label} [${meta.unit}]` : meta.label,
-        stroke: palette[field],
+        label,
+        stroke: color,
         width: 1.6,
         // Humidity is dashed so a temperature and a humidity line never look
         // like the same measurement when they cross.
         dash: meta.axis === 'hum' ? [5, 4] : undefined,
         scale: meta.axis,
         points: { show: false },
-        value: (_u, v) => (v == null ? '–' : `${v.toFixed(meta.decimals)} ${meta.unit}`),
+        value: format,
       });
     }
 
@@ -293,9 +373,8 @@ export class TimeSeriesChart {
       ...axisCommon,
       values: (u, splits, _axisIdx, space, increment) => {
         const span = (u.scales.x?.max ?? 0) - (u.scales.x?.min ?? 0);
-        const wideSpan = span > 300 * DAY;
         const labels = splits.map((value) =>
-          value == null ? '' : formatTick(value, increment, wideSpan, span),
+          value == null ? '' : formatTick(value, increment, span),
         );
 
         // uPlot sized the tick distance for its own (shorter) labels. Our German
@@ -363,6 +442,7 @@ export class TimeSeriesChart {
       },
       axes,
       series,
+      bands,
     };
 
     const plot = new uPlot(options, this.alignedData(), this.host);

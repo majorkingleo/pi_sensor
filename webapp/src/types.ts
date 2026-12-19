@@ -100,13 +100,25 @@ export interface StatsResponse {
   stats: Record<Field, FieldStats>;
 }
 
-/** One aggregated point of the time series. */
-export type SeriesPoint = { t: number } & Partial<Record<Field, number | null>>;
+/** Per field the API returns the lowest and the highest value of the bucket. */
+export type SeriesKey = `${Field}_${'min' | 'max'}`;
+
+/**
+ * One aggregated point of the time series.
+ *
+ * A bucket yields a min and a max, never an average: when several raw
+ * measurements are folded into one bucket, the chart draws the span between
+ * them instead of a single mean value. For the raw 5 minute bucket min and max
+ * are the same number.
+ */
+export type SeriesPoint = { t: number } & Partial<Record<SeriesKey, number | null>>;
 
 /** Response of api/series.php. */
 export interface SeriesResponse {
   fields: Field[];
   bucket: Bucket;
+  /** True when several raw measurements were folded into one bucket. */
+  reduced: boolean;
   points: SeriesPoint[];
 }
 

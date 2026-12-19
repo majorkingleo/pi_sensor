@@ -65,6 +65,12 @@ Beim Testen gefundene und behobene Punkte:
 7. **Überlappende Achsenbeschriftung** auf schmalen Displays („Jan. 2024Apr. 2024…"):
    die deutschen Labels sind breiter als die, für die uPlot den Tick-Abstand
    wählt. Die `values`-Funktion dünnt die Labels jetzt per `foundSpace` aus.
+9. **Achsenbeschriftung bei 15-Tage-Ticks** (3. Runde): seit dem Wechsel auf
+   min/max zeigte die Jahresansicht „Jän. 2025" doppelt, weil uPlot bei ~15 Tagen
+   Tick-Abstand keine monatsausgerichteten Splits erzeugt, das Format aber
+   pauschal „Monat + Jahr" war. „Monat + Jahr" gilt jetzt erst ab 28 Tagen
+   Tick-Abstand; darunter steht das Datum („01.01.", „16.01.", …).
+
 8. **Datumsangaben ohne Uhrzeit wurden mit der aktuellen Uhrzeit geparst**
    (2. Runde): `DateTimeImmutable::createFromFormat('Y-m-d H:i:s', '2025-07-15')`
    füllt die fehlende Uhrzeit still aus der Systemuhr und meldet keine Warning –
@@ -327,30 +333,40 @@ Bucket-Logik in PHP (Whitelist, kein SQL-Injection-Risiko):
 
 ```sql
 -- bucket = 5m:
-SELECT UNIX_TIMESTAMP(measured_at) AS t, AVG(temp_inside) AS temp_inside, …
+SELECT UNIX_TIMESTAMP(measured_at) AS t,
+       MIN(temp_inside) AS temp_inside_min, MAX(temp_inside) AS temp_inside_max, …
 FROM measurements
 WHERE measured_at BETWEEN ? AND ?
 GROUP BY measured_at
 ORDER BY measured_at;
 
 -- bucket = 1h:
-SELECT UNIX_TIMESTAMP(DATE_FORMAT(measured_at, '%Y-%m-%d %H:00:00')) AS t, AVG(…) …
+SELECT UNIX_TIMESTAMP(DATE_FORMAT(measured_at, '%Y-%m-%d %H:00:00')) AS t,
+       MIN(…) AS …_min, MAX(…) AS …_max …
 GROUP BY t ORDER BY t;
 
 -- bucket = 1d:
-SELECT UNIX_TIMESTAMP(DATE(measured_at)) AS t, AVG(…) …
+SELECT UNIX_TIMESTAMP(DATE(measured_at)) AS t, MIN(…) AS …_min, MAX(…) AS …_max …
 GROUP BY t ORDER BY t;
 ```
 
-`t` ist ein Unix-Timestamp in **Sekunden** (uPlot-Zeitachse). `AVG()` glättet
-und löst zugleich das Duplikat-Problem. Antwort:
+`t` ist ein Unix-Timestamp in **Sekunden** (uPlot-Zeitachse).
+
+Pro Bucket wird **nie ein Mittelwert** geliefert, sondern **Minimum und Maximum**.
+Ein Tagesmittel verschluckt den heißen Nachmittag; min/max erhalten die Spanne,
+und die zeichnet das Chart als Fläche (Band) zwischen beiden Kanten. Im rohen
+5-Minuten-Bucket sind min und max identisch. `reduced` sagt dem Frontend, ob
+überhaupt mehrere Messwerte zusammengefasst wurden. Antwort:
 
 ```json
 {
   "fields": ["temp_outside", "temp_inside"],
   "bucket": "1h",
+  "reduced": true,
   "points": [
-    { "t": 1767938400, "temp_outside": 6.4, "temp_inside": 11.0 },
+    { "t": 1767938400,
+      "temp_outside_min": 5.1, "temp_outside_max": 7.8,
+      "temp_inside_min": 10.9, "temp_inside_max": 11.2 },
     …
   ]
 }
@@ -405,6 +421,14 @@ Vorgeschlagene Presets (Buttons über dem Diagramm):
 | Aktuelles Jahr | 01.01. des laufenden Jahres … jetzt | `1d` | Temperatur |
 | Jahr JJJJ (Dropdown) | 01.01. … 31.12. des Jahres | `1d` | Temperatur |
 | Alles | kompletter Bestand | `1d` | Temperatur |
+
+Alle Presets mit `1h`/`1d` sind **reduziert** (`reduced: true`): sie werden als
+Fläche zwischen Tages-/Stundenminimum und -maximum gezeichnet, nicht als Linie
+durch einen Mittelwert. Nur das 24-h-Preset (`bucket: 5m`) ist eine normale Linie,
+weil dort jeder Punkt eine einzelne Messung ist. Die Fußzeile benennt das
+(„Min–Max je 1 Tag" statt „Auflösung 1 Tag"), die Legende zeigt statt eines
+Strichs einen transparenten Block, und der Cursor-Readout nennt die Spanne
+(„19,8 – 39,1 °C").
 
 Die Jahresliste ist **nicht** hart kodiert: `api/years.php` liefert die Jahre, die
 tatsächlich Daten enthalten, plus das aktuelle Jahr aus der Datenbankuhr. Das
@@ -607,7 +631,8 @@ API (curl):
 - `current.php` → `{"measured_at":"2026-11-09 21:20:24","temp_inside":11.0,…}`
 - `stats.php?hours=24` → 238 Zeilen, `temp_outside` min 0,9 / avg 5,57 / max 11,9
   – **identisch** mit der direkten SQL-Abfrage
-- `series.php?hours=336&bucket=1h` → 335 Punkte, `bucket=1d` → 173 Punkte (Alles)
+- `series.php?from=2025-07-15&to=2025-07-15&bucket=1d` → `temp_outside_min: 18.3`, `temp_outside_max: 29.3` (deckt sich mit SQL)
+- `bucket=5m` → `reduced: false`, min == max; `bucket=1d`/`1h` → `reduced: true`
 - Fehlerfälle liefern 400 mit JSON-Meldung: unbekanntes Feld, `bucket=2h`,
   `hours=abc`, `hours=999999`, `bucket=5m` ohne Zeitfenster, ungültiges Datum
 

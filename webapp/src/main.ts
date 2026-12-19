@@ -151,20 +151,31 @@ function renderStats(host: HTMLElement, data: StatsResponse, dark: boolean): voi
 // Chart panel: legend + presets
 // ---------------------------------------------------------------------------
 
-function renderLegendItems(host: HTMLElement, fields: readonly Field[], dark: boolean): void {
+function renderLegendItems(
+  host: HTMLElement,
+  fields: readonly Field[],
+  dark: boolean,
+  reduced: boolean,
+): void {
   host.replaceChildren();
 
   for (const field of fields) {
     const meta = fieldMeta(field);
     const item = element('span', 'legend-item');
-    const swatch = element('span', `legend-swatch${meta.axis === 'hum' ? ' dashed' : ''}`);
-    if (meta.axis === 'hum') {
+
+    const swatch = element(
+      'span',
+      reduced ? 'legend-swatch band' : `legend-swatch${meta.axis === 'hum' ? ' dashed' : ''}`,
+    );
+
+    if (reduced || meta.axis === 'temp') {
+      swatch.style.background = seriesColor(field, dark);
+    } else {
       // The dashed swatch draws its dashes with a currentColor gradient, so only
       // `color` may be set - the `background` shorthand would replace the image.
       swatch.style.color = seriesColor(field, dark);
-    } else {
-      swatch.style.background = seriesColor(field, dark);
     }
+
     item.append(swatch, document.createTextNode(meta.label));
     host.append(item);
   }
@@ -193,16 +204,20 @@ function renderCursorReadout(
 
   for (const field of fields) {
     const meta = fieldMeta(field);
+    const value = point.values[field];
 
     const item = element('span', 'cursor-item');
     const dot = element('span', 'card-dot');
     dot.style.background = seriesColor(field, dark);
 
-    item.append(
-      dot,
-      document.createTextNode(meta.label),
-      element('strong', 'cursor-value', `${formatValue(point.values[field] ?? null, meta.decimals)} ${meta.unit}`),
-    );
+    // A reduced bucket covers a span; only show one number when both edges are
+    // the same value (raw data, or a bucket with a single measurement).
+    const text =
+      value && value.min !== null && value.max !== null && value.min !== value.max
+        ? `${formatValue(value.min, meta.decimals)} – ${formatValue(value.max, meta.decimals)} ${meta.unit}`
+        : `${formatValue(value?.max ?? null, meta.decimals)} ${meta.unit}`;
+
+    item.append(dot, document.createTextNode(meta.label), element('strong', 'cursor-value', text));
     host.append(item);
   }
 }
@@ -335,6 +350,8 @@ class Dashboard {
   private readonly collapsed = loadCollapsed();
   /** Point under the chart cursor, kept so a theme switch can re-render it. */
   private cursorPoint: CursorPoint | null = null;
+  /** True when the chart currently shows buckets of several measurements. */
+  private reduced = false;
 
   private readonly ui = {
     status: byId<HTMLSpanElement>('status'),
@@ -501,7 +518,7 @@ class Dashboard {
   }
 
   private renderLegend(): void {
-    renderLegendItems(this.ui.legend, this.preset.fields, this.theme.isDark());
+    renderLegendItems(this.ui.legend, this.preset.fields, this.theme.isDark(), this.reduced);
   }
 
   private renderCursor(): void {
@@ -574,15 +591,27 @@ class Dashboard {
   }
 
   private applySeries(response: SeriesResponse, keepZoom: boolean): void {
-    this.chart.setData(response.points, response.fields, response.bucket, keepZoom);
+    if (response.reduced !== this.reduced) {
+      this.reduced = response.reduced;
+      this.renderLegend();
+      this.renderCursor();
+    }
+
+    this.chart.setData(
+      response.points,
+      response.fields,
+      response.bucket,
+      response.reduced,
+      keepZoom,
+    );
 
     const first = response.points[0];
     const last = response.points[response.points.length - 1];
     const range = first && last ? `${formatEpoch(first.t)} – ${formatEpoch(last.t)}` : 'keine Daten';
 
-    this.ui.footer.textContent = `${this.preset.label} · ${response.points.length} Punkte · Auflösung ${bucketLabel(
-      response.bucket,
-    )} · ${range}`;
+    this.ui.footer.textContent =
+      `${this.preset.label} · ${response.points.length} Punkte · ` +
+      `${response.reduced ? 'Min–Max je' : 'Auflösung'} ${bucketLabel(response.bucket)} · ${range}`;
   }
 
   private showError(error: unknown): void {

@@ -440,6 +440,14 @@ body {
   border-radius: 2px;
 }
 
+/* Reduced buckets are drawn as an area between min and max, so the legend shows
+   a translucent block instead of a line. */
+.legend-swatch.band {
+  height: 10px;
+  opacity: 0.55;
+  border-radius: 2px;
+}
+
 .legend-swatch.dashed {
   background-image: linear-gradient(
     to right,
