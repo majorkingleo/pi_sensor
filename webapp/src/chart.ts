@@ -40,7 +40,7 @@ const PALETTES: Record<'light' | 'dark', Palette> = {
     text: '#e6ebf5',
     panel: '#111a2b',
     line: 'rgba(255, 255, 255, 0.14)',
-    zeroLine: 'rgba(255, 255, 255, 0.5)',
+    zeroLine: 'rgba(255, 255, 255, 0.28)',
   },
   light: {
     temp_inside: '#c46d00',
@@ -52,7 +52,7 @@ const PALETTES: Record<'light' | 'dark', Palette> = {
     text: '#1c2333',
     panel: '#ffffff',
     line: 'rgba(20, 30, 60, 0.14)',
-    zeroLine: 'rgba(20, 30, 60, 0.5)',
+    zeroLine: 'rgba(20, 30, 60, 0.28)',
   },
 };
 
@@ -544,7 +544,7 @@ export class TimeSeriesChart {
     ctx.clip();
 
     ctx.strokeStyle = PALETTES[this.dark ? 'dark' : 'light'].zeroLine;
-    ctx.lineWidth = Math.max(1, Math.round(1.5 * dpr));
+    ctx.lineWidth = Math.max(1, Math.round(dpr));
     ctx.beginPath();
     ctx.moveTo(bbox.left, y);
     ctx.lineTo(bbox.left + bbox.width, y);
