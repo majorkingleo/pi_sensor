@@ -25,6 +25,8 @@ interface Palette {
   text: string;
   panel: string;
   line: string;
+  /** Highlighted horizontal line at 0 °C (freezing point). */
+  zeroLine: string;
 }
 
 const PALETTES: Record<'light' | 'dark', Palette> = {
@@ -38,6 +40,7 @@ const PALETTES: Record<'light' | 'dark', Palette> = {
     text: '#e6ebf5',
     panel: '#111a2b',
     line: 'rgba(255, 255, 255, 0.14)',
+    zeroLine: 'rgba(255, 255, 255, 0.5)',
   },
   light: {
     temp_inside: '#c46d00',
@@ -49,6 +52,7 @@ const PALETTES: Record<'light' | 'dark', Palette> = {
     text: '#1c2333',
     panel: '#ffffff',
     line: 'rgba(20, 30, 60, 0.14)',
+    zeroLine: 'rgba(20, 30, 60, 0.5)',
   },
 };
 
@@ -448,6 +452,9 @@ export class TimeSeriesChart {
       height: Math.max(200, this.host.clientHeight),
       legend: { show: false },
       hooks: {
+        // Drawn after the series and before the cursor, so the highlighted
+        // freezing point sits on top of the bands but below the crosshair.
+        draw: hasTemp ? [this.drawZeroLine] : [],
         // uPlot re-evaluates the hovered index on every cursor move; `idx` is
         // null once the pointer leaves the plot area.
         setCursor: [
@@ -512,6 +519,37 @@ export class TimeSeriesChart {
 
   private readonly onPointerLeave = (): void => {
     this.setCursorIndex(null);
+  };
+
+  /**
+   * Highlight the 0 °C line. The ordinary grid lines are almost invisible; the
+   * freezing point is the one value a temperature chart is read against, so it
+   * gets a clearly stronger line. Skipped while 0 °C is outside the visible
+   * range.
+   */
+  private readonly drawZeroLine = (u: uPlot): void => {
+    const bbox = u.bbox;
+    if (bbox.width <= 0 || bbox.height <= 0) return;
+
+    // `true` = canvas pixels, matching bbox (which is in device pixels).
+    const y = u.valToPos(0, 'temp', true);
+    if (!Number.isFinite(y) || y < bbox.top || y > bbox.top + bbox.height) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const ctx = u.ctx;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bbox.left, bbox.top, bbox.width, bbox.height);
+    ctx.clip();
+
+    ctx.strokeStyle = PALETTES[this.dark ? 'dark' : 'light'].zeroLine;
+    ctx.lineWidth = Math.max(1, Math.round(1.5 * dpr));
+    ctx.beginPath();
+    ctx.moveTo(bbox.left, y);
+    ctx.lineTo(bbox.left + bbox.width, y);
+    ctx.stroke();
+    ctx.restore();
   };
 
   private readonly onWheel = (event: WheelEvent): void => {
