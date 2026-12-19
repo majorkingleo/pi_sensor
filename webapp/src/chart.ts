@@ -89,6 +89,29 @@ export function seriesColor(field: Field, dark: boolean): string {
 /** Smallest zoom window we allow, in seconds (10 minutes). */
 const MIN_ZOOM_SPAN = 10 * 60;
 
+/**
+ * uPlot 1.6 has no touch support at all, so panning and pinching is handled
+ * here. One finger pans the visible window horizontally, two fingers pinch it,
+ * a tap puts the cursor on that point and a double tap resets the zoom.
+ */
+interface TouchGesture {
+  mode: 'pan' | 'pinch';
+  /** Pointer position relative to the plot overlay at gesture start. */
+  startX: number;
+  startY: number;
+  /** x scale at gesture start. */
+  startMin: number;
+  startMax: number;
+  /** Horizontal distance of the two fingers at gesture start. */
+  startDistance: number;
+  /** Data value under the pinch midpoint. */
+  anchorValue: number;
+  /** True once the finger moved far enough to count as a drag, not a tap. */
+  moved: boolean;
+  /** Set once a mostly vertical swipe was handed over to the page scroll. */
+  cancelled: boolean;
+}
+
 // uPlot declares its axis sides as an ambient const enum, which cannot be used
 // with `isolatedModules`. The numeric values are stable: 0 top, 1 right,
 // 2 bottom, 3 left.
@@ -151,11 +174,17 @@ export class TimeSeriesChart {
   private bounds: { min: number; max: number } | null = null;
   /** Last hovered index, kept so a rebuild or refresh can restore the readout. */
   private lastCursorIndex: number | null = null;
+  private touchGesture: TouchGesture | null = null;
+  private lastTapTime = 0;
   private readonly observer: ResizeObserver;
 
   constructor(private readonly host: HTMLElement) {
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(host);
+    // Touch counterpart of the mouseleave handler: a tap anywhere else on the
+    // page releases the readout. Registered once, because the plot instance is
+    // recreated on every theme or preset change.
+    document.addEventListener('touchstart', this.onDocumentTouchStart, { passive: true });
   }
 
   /**
@@ -241,6 +270,7 @@ export class TimeSeriesChart {
   }
 
   destroy(): void {
+    document.removeEventListener('touchstart', this.onDocumentTouchStart);
     this.observer.disconnect();
     this.plot?.destroy();
     this.plot = null;
@@ -471,6 +501,13 @@ export class TimeSeriesChart {
     u.over.addEventListener('dblclick', this.onDoubleClick);
     // `u.root` also covers the axes, so moving along an axis keeps the readout.
     u.root.addEventListener('mouseleave', this.onPointerLeave);
+
+    // Touch: see TouchGesture. The listeners must be non-passive so a horizontal
+    // pan can call preventDefault() and keep the page from scrolling sideways.
+    u.over.addEventListener('touchstart', this.onTouchStart, { passive: false });
+    u.over.addEventListener('touchmove', this.onTouchMove, { passive: false });
+    u.over.addEventListener('touchend', this.onTouchEnd);
+    u.over.addEventListener('touchcancel', this.onTouchCancel);
   }
 
   private readonly onPointerLeave = (): void => {
@@ -508,6 +545,157 @@ export class TimeSeriesChart {
     event.preventDefault();
     this.resetZoom();
   };
+
+  // -- touch ----------------------------------------------------------------
+
+  private readonly onTouchStart = (event: TouchEvent): void => {
+    const u = this.plot;
+    if (!u || !this.bounds) return;
+
+    const min = u.scales.x?.min;
+    const max = u.scales.x?.max;
+    if (min == null || max == null) return;
+
+    const rect = u.over.getBoundingClientRect();
+    if (rect.width <= 0) return;
+
+    const first = event.touches[0];
+    if (!first) return;
+
+    if (event.touches.length >= 2) {
+      const second = event.touches[1];
+      if (!second) return;
+      const midX = (first.clientX + second.clientX) / 2 - rect.left;
+      this.touchGesture = {
+        mode: 'pinch',
+        startX: midX,
+        startY: first.clientY,
+        startMin: min,
+        startMax: max,
+        startDistance: Math.max(1, Math.abs(first.clientX - second.clientX)),
+        anchorValue: u.posToVal(midX, 'x'),
+        moved: true,
+        cancelled: false,
+      };
+      return;
+    }
+
+    this.touchGesture = {
+      mode: 'pan',
+      startX: first.clientX - rect.left,
+      startY: first.clientY,
+      startMin: min,
+      startMax: max,
+      startDistance: 0,
+      anchorValue: 0,
+      moved: false,
+      cancelled: false,
+    };
+  };
+
+  private readonly onTouchMove = (event: TouchEvent): void => {
+    const u = this.plot;
+    const gesture = this.touchGesture;
+    if (!u || !gesture || gesture.cancelled || !this.bounds) return;
+
+    const rect = u.over.getBoundingClientRect();
+    if (rect.width <= 0) return;
+
+    if (gesture.mode === 'pinch') {
+      const first = event.touches[0];
+      const second = event.touches[1];
+      if (!first || !second) return;
+      event.preventDefault();
+
+      const distance = Math.max(1, Math.abs(first.clientX - second.clientX));
+      // Fingers apart (larger distance) means a smaller span: zoom in.
+      const factor = gesture.startDistance / distance;
+      const anchor = gesture.anchorValue;
+
+      this.applyWindow(
+        anchor - (anchor - gesture.startMin) * factor,
+        anchor + (gesture.startMax - anchor) * factor,
+      );
+      return;
+    }
+
+    const touch = event.touches[0];
+    if (!touch) return;
+
+    const dx = touch.clientX - rect.left - gesture.startX;
+    const dy = touch.clientY - gesture.startY;
+
+    // A mostly vertical swipe belongs to the page, not to the chart.
+    if (!gesture.moved && Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 8) {
+      gesture.cancelled = true;
+      return;
+    }
+
+    if (Math.abs(dx) <= 4 && !gesture.moved) return;
+    gesture.moved = true;
+    event.preventDefault();
+
+    const span = gesture.startMax - gesture.startMin;
+    // Dragging to the right moves the window towards older data.
+    const delta = -(dx / rect.width) * span;
+    this.applyWindow(gesture.startMin + delta, gesture.startMax + delta);
+  };
+
+  private readonly onTouchEnd = (event: TouchEvent): void => {
+    if (event.touches.length > 0) return;
+
+    const gesture = this.touchGesture;
+    this.touchGesture = null;
+    if (!gesture || gesture.moved || gesture.cancelled) return;
+
+    const u = this.plot;
+    if (!u) return;
+
+    // Second tap within the double-tap window resets the zoom.
+    const now = Date.now();
+    if (now - this.lastTapTime < 300) {
+      this.lastTapTime = 0;
+      this.resetZoom();
+      return;
+    }
+
+    this.lastTapTime = now;
+    // Show the readout for the tapped point.
+    u.setCursor({ left: gesture.startX, top: gesture.startY }, true);
+  };
+
+  private readonly onTouchCancel = (): void => {
+    this.touchGesture = null;
+  };
+
+  private readonly onDocumentTouchStart = (event: TouchEvent): void => {
+    const u = this.plot;
+    if (!u) return;
+    const target = event.target;
+    if (target instanceof Node && !u.root.contains(target)) {
+      this.setCursorIndex(null);
+    }
+  };
+
+  /**
+   * Set the visible x window, clamped to the loaded data and to MIN_ZOOM_SPAN.
+   * Shared by the wheel zoom and the touch gestures.
+   */
+  private applyWindow(min: number, max: number): void {
+    const u = this.plot;
+    const bounds = this.bounds;
+    if (!u || !bounds) return;
+
+    const fullSpan = bounds.max - bounds.min;
+    if (fullSpan <= 0) return;
+
+    const span = Math.min(Math.max(max - min, MIN_ZOOM_SPAN), fullSpan);
+    let start = min;
+    if (start + span > bounds.max) start = bounds.max - span;
+    if (start < bounds.min) start = bounds.min;
+
+    u.setScale('x', { min: start, max: start + span });
+  }
 
   private resize(): void {
     const u = this.plot;

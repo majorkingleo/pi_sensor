@@ -475,11 +475,30 @@ body {
 
 .chart-host .u-over {
   cursor: crosshair;
+  /* Vertical swipes still scroll the page, horizontal ones pan the chart and
+     two fingers pinch it (see the touch handlers in chart.ts). */
+  touch-action: pan-y;
 }
 
 .hint {
   margin: 8px 0 0;
   font-size: 12px;
+}
+
+/* Show the gesture that matches the device: mouse on desktop, fingers on touch
+   screens. */
+.hint-touch {
+  display: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .hint-desktop {
+    display: none;
+  }
+
+  .hint-touch {
+    display: inline;
+  }
 }
 
 /* -- messages -------------------------------------------------------------- */

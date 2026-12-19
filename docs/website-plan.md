@@ -65,6 +65,15 @@ Beim Testen gefundene und behobene Punkte:
 7. **Überlappende Achsenbeschriftung** auf schmalen Displays („Jan. 2024Apr. 2024…"):
    die deutschen Labels sind breiter als die, für die uPlot den Tick-Abstand
    wählt. Die `values`-Funktion dünnt die Labels jetzt per `foundSpace` aus.
+10. **Zoom auf dem Handy** (4. Runde): uPlot 1.6 hat gar keine Touch-
+    Unterstützung (kein `touchstart` im Bundle), und ohne `touch-action` scrollt
+    der Browser bei jeder Wischgeste die Seite. `chart.ts` behandelt Touch jetzt
+    selbst: ein Finger wischt horizontal (= verschieben), zwei Finger pinchen
+    (= zoomen), Tippen setzt den Cursor für den Readout, Doppel-Tippen setzt den
+    Zoom zurück, Tippen außerhalb gibt den Readout frei. `touch-action: pan-y`
+    lässt senkrechtes Wischen weiter der Seite. Der Hinweis unter dem Chart
+    wechselt per Media-Query zwischen Maus- und Finger-Text.
+
 9. **Achsenbeschriftung bei 15-Tage-Ticks** (3. Runde): seit dem Wechsel auf
    min/max zeigte die Jahresansicht „Jän. 2025" doppelt, weil uPlot bei ~15 Tagen
    Tick-Abstand keine monatsausgerichteten Splits erzeugt, das Format aber
